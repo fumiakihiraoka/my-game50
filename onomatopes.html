@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>オノマトペ二角取り - Final</title>
+    <style>
+        :root {
+            /* 画面の高さ(dvh)を最大限活用 */
+            --safe-vh: 92dvh;
+            --t-h: calc(var(--safe-vh) / 10);
+            --t-w: min(calc(96vw / 20), calc(var(--t-h) * 0.75));
+        }
+        body { 
+            font-family: 'Helvetica Neue', 'Arial', 'Hiragino Kaku Gothic ProN', sans-serif;
+            background: #051005; color: white; margin: 0; padding: 0; overflow: hidden;
+            position: fixed; width: 100vw; height: 100dvh;
+            display: flex; justify-content: center; align-items: center; touch-action: none; 
+        }
+
+        /* 横向き判定: 横幅が高さより大きい時は警告を消す */
+        @media (orientation: landscape) {
+            #portrait-warn { display: none !important; }
+        }
+        #portrait-warn {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(10, 26, 10, 0.95); display: flex; flex-direction: column;
+            align-items: center; justify-content: center; z-index: 9999; text-align: center;
+        }
+
+        #game-container {
+            display: grid; 
+            grid-template-columns: repeat(20, var(--t-w)); 
+            grid-template-rows: repeat(10, var(--t-h));
+            gap: 2px; background: #000; padding: 4px; border-radius: 4px;
+        }
+
+        .tile {
+            width: var(--t-w); height: var(--t-h);
+            background: linear-gradient(135deg, #fffaf0 0%, #e8dec0 100%);
+            border-radius: 2px;
+            display: flex; flex-direction: column; /* 文字を縦に並べる */
+            align-items: center; justify-content: center;
+            color: #333; user-select: none; -webkit-tap-highlight-color: transparent;
+            box-shadow: inset 0 0 4px rgba(0,0,0,0.2); 
+        }
+
+        /* 1文字ずつのサイズ調整 */
+        .char {
+            display: block;
+            line-height: 1.1;
+            font-size: calc(var(--t-h) * 0.4); 
+            font-weight: bold;
+        }
+
+        .tile.voiced .char { font-weight: 900; color: #000; } 
+        .tile.p-voiced .char { font-weight: 900; color: #e53935; }
+
+        .tile.selected { background: #ffeb3b !important; transform: scale(1.05); z-index: 5; }
+        .tile.empty { visibility: hidden; }
+        .sentinel { visibility: hidden; }
+
+        #msg-overlay {
+            position: fixed; top: 0; left: 0; width: 100vw; height: 100dvh;
+            background: rgba(0,0,0,0.9); display: none; flex-direction: column;
+            align-items: center; justify-content: center; z-index: 2000;
+        }
+        .result-box { text-align: center; border: 2px solid #ffd700; padding: 20px; border-radius: 15px; background: #1a3c1a; min-width: 250px; }
+        .score-val { color: #ffd700; font-size: 1.4rem; font-weight: bold; }
+        .btn { background: #fbc02d; color: #333; border: none; padding: 12px 24px; font-weight: bold; border-radius: 30px; cursor: pointer; margin-top: 15px; }
+    </style>
+</head>
+<body>
+    <div id="portrait-warn">🔄 画面を横向きにしてください</div>
+
+    <div id="game-container">
+        <div id="msg-overlay">
+            <div class="result-box">
+                <div id="msg-text" style="font-size: 1.5rem; color: #ffd700; margin-bottom: 10px;"></div>
+                <div style="font-size: 0.9rem;">SCORE: <span id="final-score" class="score-val">0</span></div>
+                <div style="font-size: 0.9rem;">TIME: <span id="final-time" class="score-val">0</span>s</div>
+                <div style="font-size: 0.9rem;">MAX COMBO: <span id="final-combo" class="score-val">0</span></div>
+                <button class="btn" onclick="resetGame()">RETRY</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const ROWS = 8, COLS = 18;
+        const FULL_ROWS = ROWS + 2, FULL_COLS = COLS + 2;
+        const NORMAL = ["ニコニコ", "ワクワク", "キラキラ", "フワフワ", "ソワソワ", "クルクル", "シトシト", "テカテカ", "ウキウキ", "ツルツル", "マゴマゴ", "ユラユラ"];
+        const VOICED = ["ガヤガヤ", "ゴロゴロ", "ザワザワ", "ドンドン", "バリバリ", "ギラギラ", "ズキズキ", "ベタベタ", "ボロボロ", "ジャブジャブ", "ドロドロ", "ダラダラ"];
+        const P_VOICED = ["ピカピカ", "パチパチ", "ピョンピョン", "プカプカ", "ペコペコ", "パンパン", "パラパラ", "ポリポリ", "プンプン", "ピンピン", "ポタポタ", "パタパタ"];
+        
+        let board, selected, score, startTime, clearedPairs, isGameOver, maxCombo;
+        let comboCount = 0, lastMatchTime = 0;
+
+        function init() {
+            isGameOver = false; selected = null; score = 0; clearedPairs = 0; comboCount = 0; maxCombo = 0;
+            startTime = Date.now();
+            board = Array.from({ length: FULL_ROWS }, () => Array(FULL_COLS).fill(null));
+            document.getElementById('msg-overlay').style.display = 'none';
+            const container = document.getElementById('game-container');
+            
+            // 既存のタイルを削除（メッセージオーバーレイ以外）
+            const tiles = container.querySelectorAll('.tile');
+            tiles.forEach(t => t.remove());
+
+            let deck = [];
+            [...NORMAL, ...VOICED, ...P_VOICED].forEach(word => { for(let i=0; i<4; i++) deck.push(word); });
+            deck.sort(() => Math.random() - 0.5);
+
+            for (let r = 0; r < FULL_ROWS; r++) {
+                for (let c = 0; c < FULL_COLS; c++) {
+                    const isEdge = (r === 0 || r === FULL_ROWS-1 || c === 0 || c === FULL_COLS-1);
+                    const el = document.createElement('div');
+                    if (!isEdge) {
+                        const fullWord = deck.pop();
+                        board[r][c] = fullWord;
+                        const shortWord = fullWord.substring(0, 2);
+                        
+                        // ★1文字ずつ<span>で囲んで縦に並べる
+                        shortWord.split('').forEach(char => {
+                            const span = document.createElement('span');
+                            span.textContent = char;
+                            span.className = 'char';
+                            el.appendChild(span);
+                        });
+
+                        el.className = 'tile';
+                        if (P_VOICED.includes(fullWord)) el.classList.add('p-voiced');
+                        else if (VOICED.includes(fullWord)) el.classList.add('voiced');
+                        
+                        el.id = `t-${r}-${c}`;
+                        el.addEventListener('touchstart', (e) => { e.preventDefault(); handleClick(r, c); }, {passive: false});
+                        el.addEventListener('mousedown', (e) => { handleClick(r, c); });
+                    } else {
+                        el.className = 'tile sentinel';
+                    }
+                    container.appendChild(el);
+                }
+            }
+        }
+
+        function handleClick(r, c) {
+            if (isGameOver || !board[r][c]) return;
+            const el = document.getElementById(`t-${r}-${c}`);
+            if (!selected) {
+                selected = { r, c, el }; el.classList.add('selected');
+            } else {
+                if (selected.r === r && selected.c === c) {
+                    el.classList.remove('selected'); selected = null; return;
+                }
+                if (board[selected.r][selected.c] === board[r][c] && checkPath(selected.r, selected.c, r, c)) {
+                    handleMatch(selected.r, selected.c, r, c, selected.el, el);
+                } else {
+                    selected.el.classList.remove('selected');
+                }
+                selected = null;
+            }
+        }
+
+        function handleMatch(r1, c1, r2, c2, el1, el2) {
+            board[r1][c1] = null; board[r2][c2] = null;
+            el1.classList.add('empty'); el2.classList.add('empty');
+            const now = Date.now();
+            if (now - lastMatchTime < 3000) comboCount++; else comboCount = 1;
+            lastMatchTime = now;
+            if (comboCount > maxCombo) maxCombo = comboCount;
+            score += 100 * comboCount;
+            clearedPairs++;
+            if (clearedPairs === (ROWS * COLS) / 2) endGame("全消し！お見事！");
+            else if (!hasAvailableMoves()) endGame("手詰まりです");
+        }
+
+        function checkPath(r1, c1, r2, c2) {
+            const dr = [0,0,1,-1], dc = [1,-1,0,0];
+            let queue = [{ r: r1, c: c1, d: -1, b: -1 }];
+            let minBends = Array.from({length: FULL_ROWS}, () => Array.from({length: FULL_COLS}, () => Array(4).fill(Infinity)));
+            while (queue.length > 0) {
+                const { r, c, d, b } = queue.shift();
+                for (let i = 0; i < 4; i++) {
+                    let nr = r + dr[i], nc = c + dc[i];
+                    let nb = (d === i) ? b : b + 1;
+                    if (nb > 2) continue;
+                    while (nr >= 0 && nr < FULL_ROWS && nc >= 0 && nc < FULL_COLS) {
+                        if (nr === r2 && nc === c2) return true;
+                        if (board[nr][nc] !== null) break;
+                        if (nb < minBends[nr][nc][i]) {
+                            minBends[nr][nc][i] = nb;
+                            queue.push({ r: nr, c: nc, d: i, b: nb });
+                        }
+                        nr += dr[i]; nc += dc[i];
+                    }
+                }
+            }
+            return false;
+        }
+
+        function hasAvailableMoves() {
+            let tiles = [];
+            for(let r=1; r<=ROWS; r++) for(let c=1; c<=COLS; c++) if(board[r][c]) tiles.push({r,c,w:board[r][c]});
+            for(let i=0; i<tiles.length; i++) {
+                for(let j=i+1; j<tiles.length; j++) {
+                    if(tiles[i].w === tiles[j].w && checkPath(tiles[i].r, tiles[i].c, tiles[j].r, tiles[j].c)) return true;
+                }
+            }
+            return false;
+        }
+
+        function endGame(msg) {
+            isGameOver = true;
+            const finalTime = Math.floor((Date.now() - startTime) / 1000);
+            document.getElementById('msg-text').textContent = msg;
+            document.getElementById('final-score').textContent = score;
+            document.getElementById('final-time').textContent = finalTime;
+            document.getElementById('final-combo').textContent = maxCombo;
+            document.getElementById('msg-overlay').style.display = 'flex';
+        }
+        function resetGame() { init(); }
+        init();
+    </script>
+</body>
+</html>
